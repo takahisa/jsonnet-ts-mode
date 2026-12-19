@@ -55,6 +55,28 @@ Otherwise point is at the start of the buffer."
     (search-forward string nil nil (or nth 1))
     (get-text-property (match-beginning 0) 'face)))
 
+(defmacro jsonnet-ts-mode-tests--with-default-options (&rest body)
+  "Run BODY with every jsonnetfmt option at its default value."
+  (declare (indent 0) (debug t))
+  `(let ((jsonnet-ts-mode-indent-offset 2)
+         (jsonnet-ts-mode-jsonnetfmt-args nil)
+         (jsonnet-ts-mode-jsonnetfmt-string-style nil)
+         (jsonnet-ts-mode-jsonnetfmt-comment-style nil)
+         (jsonnet-ts-mode-jsonnetfmt-max-blank-lines nil)
+         (jsonnet-ts-mode-jsonnetfmt-pad-arrays nil)
+         (jsonnet-ts-mode-jsonnetfmt-pad-objects nil)
+         (jsonnet-ts-mode-jsonnetfmt-sort-imports nil)
+         (jsonnet-ts-mode-jsonnetfmt-use-implicit-plus nil)
+         (jsonnet-ts-mode-jsonnetfmt-pretty-field-names nil)
+         (jsonnet-ts-mode-format-on-save nil))
+     ,@body))
+
+(defun jsonnet-ts-mode-tests--file-text (file)
+  "Return the content of FILE."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (buffer-string)))
+
 (defun jsonnet-ts-mode-tests--flatten (text)
   "Remove the indentation of every line in TEXT."
   (replace-regexp-in-string "^[ \t]+" "" text))
@@ -156,16 +178,61 @@ local v = 1;
 
 ;;; Indentation
 
-(ert-deftest jsonnet-ts-mode-test-indent-file ()
-  "Reindenting a flattened file gives the jsonnetfmt layout back."
-  (let ((expected (with-temp-buffer
-                    (insert-file-contents
-                     (jsonnet-ts-mode-tests--resource "indent.jsonnet"))
-                    (buffer-string))))
-    (jsonnet-ts-mode-tests--with-buffer
-        (jsonnet-ts-mode-tests--flatten expected)
-      (indent-region (point-min) (point-max))
-      (should (equal (buffer-string) expected)))))
+;; The fixtures are jsonnetfmt output.  The mode must indent them the
+;; same way, or each save with jsonnetfmt and each re-indent with the
+;; mode would move the same lines back and forth.
+
+(defconst jsonnet-ts-mode-tests--jsonnetfmt-fixtures
+  '("indent.jsonnet" "align.jsonnet")
+  "Test resources that are jsonnetfmt output with the default options.")
+
+(defun jsonnet-ts-mode-tests--resource-text (name)
+  "Return the content of the test resource NAME."
+  (jsonnet-ts-mode-tests--file-text (jsonnet-ts-mode-tests--resource name)))
+
+(ert-deftest jsonnet-ts-mode-test-indent-flattened-fixtures ()
+  "Re-indenting a flattened fixture gives the jsonnetfmt layout back."
+  (dolist (name jsonnet-ts-mode-tests--jsonnetfmt-fixtures)
+    (let ((expected (jsonnet-ts-mode-tests--resource-text name)))
+      (jsonnet-ts-mode-tests--with-buffer
+          (jsonnet-ts-mode-tests--flatten expected)
+        (indent-region (point-min) (point-max))
+        (should (equal (list name (buffer-string)) (list name expected)))))))
+
+(ert-deftest jsonnet-ts-mode-test-indent-keeps-jsonnetfmt-output ()
+  "Re-indenting jsonnetfmt output changes nothing."
+  (dolist (name jsonnet-ts-mode-tests--jsonnetfmt-fixtures)
+    (let ((expected (jsonnet-ts-mode-tests--resource-text name)))
+      (jsonnet-ts-mode-tests--with-buffer expected
+        (indent-region (point-min) (point-max))
+        (should (equal (list name (buffer-string)) (list name expected)))))))
+
+(ert-deftest jsonnet-ts-mode-test-fixtures-are-jsonnetfmt-output ()
+  "The fixtures are still what jsonnetfmt writes.
+This fails when a new jsonnetfmt version changes its layout; then
+the fixtures, and maybe the indentation rules, need an update."
+  (skip-unless (executable-find jsonnet-ts-mode-jsonnetfmt-command))
+  (jsonnet-ts-mode-tests--with-default-options
+    (dolist (name jsonnet-ts-mode-tests--jsonnetfmt-fixtures)
+      (jsonnet-ts-mode-tests--with-buffer
+          (jsonnet-ts-mode-tests--resource-text name)
+        (should (equal (list name (jsonnet-ts-mode-format-check))
+                       (list name t)))))))
+
+(ert-deftest jsonnet-ts-mode-test-indent-agrees-with-jsonnetfmt ()
+  "With other widths, re-indenting jsonnetfmt output changes nothing."
+  (skip-unless (executable-find jsonnet-ts-mode-jsonnetfmt-command))
+  (jsonnet-ts-mode-tests--with-default-options
+    (dolist (offset '(3 4))
+      (dolist (name jsonnet-ts-mode-tests--jsonnetfmt-fixtures)
+        (jsonnet-ts-mode-tests--with-buffer
+            (jsonnet-ts-mode-tests--resource-text name)
+          (setq-local jsonnet-ts-mode-indent-offset offset)
+          (jsonnet-ts-mode-format-buffer)
+          (let ((formatted (buffer-string)))
+            (indent-region (point-min) (point-max))
+            (should (equal (list name offset (buffer-string))
+                           (list name offset formatted)))))))))
 
 (ert-deftest jsonnet-ts-mode-test-indent-keeps-text-block ()
   "The content of a ||| text block keeps its indentation."
@@ -256,22 +323,6 @@ local v = 1;
     (should (equal (buffer-string) "{a:"))))
 
 ;;; jsonnetfmt options
-
-(defmacro jsonnet-ts-mode-tests--with-default-options (&rest body)
-  "Run BODY with every jsonnetfmt option at its default value."
-  (declare (indent 0) (debug t))
-  `(let ((jsonnet-ts-mode-indent-offset 2)
-         (jsonnet-ts-mode-jsonnetfmt-args nil)
-         (jsonnet-ts-mode-jsonnetfmt-string-style nil)
-         (jsonnet-ts-mode-jsonnetfmt-comment-style nil)
-         (jsonnet-ts-mode-jsonnetfmt-max-blank-lines nil)
-         (jsonnet-ts-mode-jsonnetfmt-pad-arrays nil)
-         (jsonnet-ts-mode-jsonnetfmt-pad-objects nil)
-         (jsonnet-ts-mode-jsonnetfmt-sort-imports nil)
-         (jsonnet-ts-mode-jsonnetfmt-use-implicit-plus nil)
-         (jsonnet-ts-mode-jsonnetfmt-pretty-field-names nil)
-         (jsonnet-ts-mode-format-on-save nil))
-     ,@body))
 
 (ert-deftest jsonnet-ts-mode-test-jsonnetfmt-args-default ()
   "By default, only the indentation width is passed."
@@ -407,12 +458,6 @@ alist of (NAME . TEXT).  The directory is bound to `default-directory'."
            (with-current-buffer buf (set-buffer-modified-p nil))
            (kill-buffer buf)))
        (delete-directory default-directory t))))
-
-(defun jsonnet-ts-mode-tests--file-text (file)
-  "Return the content of FILE."
-  (with-temp-buffer
-    (insert-file-contents file)
-    (buffer-string)))
 
 (ert-deftest jsonnet-ts-mode-test-dir-locals ()
   "Options in .dir-locals.el reach jsonnetfmt and the comment style."

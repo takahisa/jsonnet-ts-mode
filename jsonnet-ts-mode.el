@@ -315,6 +315,92 @@ that token.  This happens while the user is still typing."
   "Return the indentation position of the unfinished line before BOL."
   (jsonnet-ts-mode--incomplete-continuation-pos bol))
 
+;; jsonnetfmt lines up some continuation lines with a column instead of
+;; indenting them one step.  These rules do the same, so that the mode
+;; does not move lines that jsonnetfmt has placed.
+
+(defun jsonnet-ts-mode--same-line-p (pos1 pos2)
+  "Return non-nil if POS1 and POS2 are on the same line."
+  (= (line-number-at-pos pos1) (line-number-at-pos pos2)))
+
+(defun jsonnet-ts-mode--first-named-child-after (parent type)
+  "Return the first named child of PARENT after its child of TYPE.
+Return nil if PARENT has no child of TYPE."
+  (let ((found nil) (result nil))
+    (dolist (child (treesit-node-children parent))
+      (cond
+       (result)
+       ((equal (treesit-node-type child) type) (setq found t))
+       ((and found (treesit-node-check child 'named)) (setq result child))))
+    result))
+
+(defun jsonnet-ts-mode--align-position (node parent)
+  "Return the position that NODE lines up with, as jsonnetfmt does, or nil.
+PARENT is the parent of NODE.  jsonnetfmt lines up some
+continuation lines with an earlier item instead of indenting them
+one step:
+
+  f(1,            local f(x,       local a = 1,
+    2)                    y) = x;        b = 2;
+
+  assert c :      x[0:
+         \='msg\='      1]
+
+Arguments and parameters line up only when the first one is on
+the same line as the open parenthesis.  In a slice, the later
+parts line up with the end of the first index."
+  (when (and node
+             (not (member (treesit-node-type node)
+                          jsonnet-ts-mode--close-brackets)))
+    (let* ((first (pcase (treesit-node-type parent)
+                    ((or "args" "params")
+                     (let ((open (treesit-node-prev-sibling parent)))
+                       (and open (equal (treesit-node-type open) "(")
+                            (jsonnet-ts-mode--same-line-p
+                             (treesit-node-start open)
+                             (treesit-node-start parent))
+                            (treesit-node-child parent 0 t))))
+                    ;; Only later binds line up; the body after `;' does not.
+                    ("local_bind"
+                     (and (equal (treesit-node-type node) "bind")
+                          (jsonnet-ts-mode--first-named-child-after
+                           parent "local")))
+                    ("assert" (treesit-node-child parent 0 t))
+                    ;; Only the later parts of a slice, not `:' itself.
+                    ("indexing"
+                     (and (treesit-node-check node 'named)
+                          (jsonnet-ts-mode--first-named-child-after
+                           parent "["))))))
+      (when (and first (not (treesit-node-eq first node)))
+        (if (equal (treesit-node-type parent) "indexing")
+            (treesit-node-end first)
+          (treesit-node-start first))))))
+
+(defun jsonnet-ts-mode--aligned-p (node parent &rest _)
+  "Return non-nil if NODE lines up with an earlier item.
+See `jsonnet-ts-mode--align-position' for NODE and PARENT."
+  (jsonnet-ts-mode--align-position node parent))
+
+(defun jsonnet-ts-mode--aligned-anchor (node parent &rest _)
+  "Return the position that NODE lines up with.
+See `jsonnet-ts-mode--align-position' for NODE and PARENT."
+  (jsonnet-ts-mode--align-position node parent))
+
+(defun jsonnet-ts-mode--outermost-binary (node)
+  "Return the outermost `binary' node of the chain that contains NODE.
+NODE must be a `binary' node."
+  (let ((parent (treesit-node-parent node)))
+    (while (and parent (equal (treesit-node-type parent) "binary"))
+      (setq node parent
+            parent (treesit-node-parent node)))
+    node))
+
+(defun jsonnet-ts-mode--binary-anchor (_node parent &rest _)
+  "Return the start of the binary expression that PARENT belongs to.
+jsonnetfmt aligns the lines of a binary expression with its first
+operand, as in a: 1 +\n     2."
+  (treesit-node-start (jsonnet-ts-mode--outermost-binary parent)))
+
 (defvar jsonnet-ts-mode--indent-rules
   `((jsonnet
      ;; Keep the indentation inside strings and text blocks (|||).
@@ -328,12 +414,16 @@ that token.  This happens while the user is still typing."
       jsonnet-ts-mode--incomplete-continuation-anchor
       jsonnet-ts-mode-indent-offset)
      ((parent-is ,(rx bos "document" eos)) column-0 0)
+     ;; `f(1,\n2)', `local a = 1,\nb = 2', ...: line up with the first item.
+     (jsonnet-ts-mode--aligned-p jsonnet-ts-mode--aligned-anchor 0)
+     ;; `a +\nb': operands line up with the first operand.
+     ((parent-is ,(rx bos "binary" eos)) jsonnet-ts-mode--binary-anchor 0)
      ;; `then' and `else' line up with `if'.
      ((node-is ,(rx bos (or "then" "else") eos)) standalone-parent 0)
      ;; The body after `local x = ...;' stays at the same level.
      ((parent-is ,(rx bos "local_bind" eos)) standalone-parent 0)
-     ;; Continuation lines: `a:\n value', `x =\n value', `a +\n b', ...
-     ((parent-is ,(rx bos (or "field" "bind" "conditional" "binary"
+     ;; Continuation lines: `a:\n value', `x =\n value', ...
+     ((parent-is ,(rx bos (or "field" "bind" "conditional"
                               "assert" "forspec" "ifspec" "compspec"
                               "anonymous_function" "named_argument")
                       eos))
