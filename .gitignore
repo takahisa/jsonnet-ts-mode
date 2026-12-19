@@ -1,0 +1,13 @@
+# Byte-compiled and native-compiled files
+*.elc
+*.eln
+eln-cache/
+
+# Files made by package.el and package-vc
+*-autoloads.el
+*-pkg.el
+
+# Emacs backup, auto-save and lock files
+*~
+\#*\#
+.\#*
