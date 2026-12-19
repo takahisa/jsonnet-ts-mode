@@ -1,5 +1,7 @@
 # jsonnet-ts-mode
 
+[![CI](https://github.com/takahisa/jsonnet-ts-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/takahisa/jsonnet-ts-mode/actions/workflows/ci.yml)
+
 A major mode for editing [Jsonnet](https://jsonnet.org/) in Emacs, powered by tree-sitter.
 It uses the [sourcegraph/tree-sitter-jsonnet](https://github.com/sourcegraph/tree-sitter-jsonnet) grammar.
 
@@ -165,6 +167,27 @@ make test JSONNET_TS_GRAMMAR_DIR=/path/to/grammar/dir
 
 Without the grammar, the tests that need it are skipped.
 The formatting tests also need `jsonnetfmt`.
+To fail instead of skipping, set `JSONNET_TS_REQUIRE_ALL=1`.
+
+### CI
+
+GitHub Actions runs the tests on Emacs 29.1, 29.4, 30.2, 31.1 and the
+development snapshot. CI uses a fixed commit of the grammar and fixed
+versions of Go and `jsonnetfmt`; see `.github/workflows/ci.yml`.
+
+The actions are locked to exact commits in `.github/workflows/actions.lock`
+with [gh-actions-lock](https://github.com/github/gh-actions-lock), and the
+`verify-lockfile` workflow checks the lockfile. After you add a workflow or
+change a `uses:` line, update the lockfile:
+
+```
+gh extension install github/gh-actions-lock
+gh actions-lock
+```
+
+Dependabot proposes action updates once a week, together with the lockfile.
+It does not update `GRAMMAR_REV`, `JSONNETFMT_VERSION` or `GO_VERSION` in
+`ci.yml`, so update them by hand.
 
 ## License
 

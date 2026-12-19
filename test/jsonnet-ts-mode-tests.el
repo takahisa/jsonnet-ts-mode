@@ -59,6 +59,17 @@ Otherwise point is at the start of the buffer."
   "Remove the indentation of every line in TEXT."
   (replace-regexp-in-string "^[ \t]+" "" text))
 
+;;; Requirements
+
+(ert-deftest jsonnet-ts-mode-test-requirements ()
+  "Fail when the grammar or jsonnetfmt is missing.
+Without them, most tests are skipped, and a test run could pass
+without testing anything.  This test runs only when the
+environment variable JSONNET_TS_REQUIRE_ALL is set, as in CI."
+  (skip-unless (getenv "JSONNET_TS_REQUIRE_ALL"))
+  (should (treesit-language-available-p 'jsonnet))
+  (should (executable-find jsonnet-ts-mode-jsonnetfmt-command)))
+
 ;;; Mode setup
 
 (ert-deftest jsonnet-ts-mode-test-auto-mode ()

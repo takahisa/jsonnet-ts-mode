@@ -1,0 +1,22 @@
+name: verify-lockfile
+
+# Check that .github/workflows/actions.lock matches the workflows and
+# that every locked commit still belongs to its action.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1

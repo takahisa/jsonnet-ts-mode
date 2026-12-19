@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # Updates the actions in .github/workflows/. For workflows that are
+  # in actions.lock, Dependabot also updates the lockfile in the same
+  # pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait a week after a release, so that a bad or hijacked release
+    # has time to be found before it is proposed here.
+    cooldown:
+      default-days: 7
+    # One pull request for all actions, so actions.lock changes once.
+    groups:
+      github-actions:
+        patterns: ['*']
