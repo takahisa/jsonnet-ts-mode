@@ -147,11 +147,10 @@ Emacs asks before it uses them.
 ## Limitations
 
 - Inside `/* */` comments and `|||` text blocks, the mode keeps the current indentation.
-- `jsonnetfmt` lines up some lines with an earlier item, for example the arguments
-  in `f(1,` and the next line. The mode does the same for complete code, but
-  not always while you type: right after `RET` in unfinished code, a new line
-  can get a different column. Once the code is complete, `TAB` or formatting
-  moves it to the `jsonnetfmt` column, and it stays there.
+- The indentation follows `jsonnetfmt`, also while you type unfinished code.
+  This is tested on the layouts in `test/resources/`. In other unfinished code,
+  a new line can still get a different column; `TAB` or formatting fixes it
+  once the code is complete.
 - `jsonnetfmt` can only format a whole file, so you cannot format a region.
 
 ## Development

@@ -386,6 +386,314 @@ See `jsonnet-ts-mode--align-position' for NODE and PARENT."
 See `jsonnet-ts-mode--align-position' for NODE and PARENT."
   (jsonnet-ts-mode--align-position node parent))
 
+;; While the user types, the new line is empty and the code before it
+;; is often unfinished, so the rules above have no node to work with.
+;; These functions find the column from the last token before the line.
+
+(defconst jsonnet-ts-mode--binary-operator-types
+  '("additive" "multiplicative" "bitshift" "comparison" "equality"
+    "bitand" "bitxor" "bitor" "and" "or")
+  "Node types that hold a binary operator token.")
+
+(defconst jsonnet-ts-mode--operand-types
+  '("binary" "unary" "functioncall" "fieldaccess" "fieldaccess_super"
+    "indexing" "indexing_super" "implicit_plus" "parenthesis" "string"
+    "object" "array" "forloop" "objforloop" "import" "importstr")
+  "Node types that start where their first token starts.
+An operand that ends with one of these nodes starts where the
+node starts.")
+
+(defconst jsonnet-ts-mode--binary-operator-regexp
+  (rx bos (or "+" "-" "*" "/" "%" "<<" ">>" "<" "<=" ">" ">=" "==" "!="
+              "&" "^" "|" "&&" "||")
+      eos)
+  "Regexp for binary operator tokens.")
+
+(defun jsonnet-ts-mode--binary-operator-p (token)
+  "Return the node of the binary operator TOKEN, or nil.
+In a good tree the operator is a node such as `additive' or `and',
+or a token wrapped in one; return that node.  In a broken tree it
+can also be a bare token in an ERROR node; return the token."
+  (let ((parent (treesit-node-parent token)))
+    (cond
+     ;; Some operators, such as `&&' (`and'), are a named leaf.
+     ((member (treesit-node-type token) jsonnet-ts-mode--binary-operator-types)
+      token)
+     ((and (member (treesit-node-type parent)
+                   jsonnet-ts-mode--binary-operator-types)
+           (= (treesit-node-start parent) (treesit-node-start token)))
+      parent)
+     ((and (equal (treesit-node-type parent) "ERROR")
+           (string-match-p jsonnet-ts-mode--binary-operator-regexp
+                           (treesit-node-text token t)))
+      token))))
+
+(defun jsonnet-ts-mode--slice-colon-position (token)
+  "Return where a line after the slice colon TOKEN lines up, or nil.
+jsonnetfmt lines up the later parts of a slice with the end of
+the first index, that is with the first `:' inside the `['."
+  (when-let* (((equal (treesit-node-text token t) ":"))
+              (open (save-excursion
+                      (nth 1 (syntax-ppss (treesit-node-start token)))))
+              ((eq (char-after open) ?\[))
+              ;; `x[...]' indexes; a `[' after an operator starts an array.
+              (before (jsonnet-ts-mode--token-before open))
+              ((not (string-match-p (rx bos (or "(" "[" "{" "," ":" ";" "="))
+                                    (treesit-node-text before t)))))
+    (save-excursion
+      (goto-char (1+ open))
+      (let ((depth (car (syntax-ppss))) (found nil))
+        (while (and (not found)
+                    (re-search-forward ":" (treesit-node-end token) t))
+          (let ((state (save-excursion (syntax-ppss (match-beginning 0)))))
+            (when (and (= (car state) depth)
+                       (not (nth 8 state)))
+              (setq found (match-beginning 0)))))
+        found))))
+
+(defun jsonnet-ts-mode--token-before (pos)
+  "Return the last token before POS that is not a comment, or nil.
+The token always starts before POS, so callers that step back
+token by token always make progress."
+  (save-excursion
+    (goto-char pos)
+    (let (token (done nil))
+      (while (not done)
+        (skip-chars-backward " \t\n")
+        (setq token (and (not (bobp)) (treesit-node-at (1- (point)))))
+        (cond
+         ((null token) (setq done t))
+         ((equal (treesit-node-type token) "comment")
+          (goto-char (treesit-node-start token)))
+         ;; A zero-width node, such as a MISSING one, is no token.
+         ((or (>= (treesit-node-start token) (point))
+              (= (treesit-node-start token) (treesit-node-end token)))
+          (backward-char 1))
+         (t (setq done t))))
+      token)))
+
+(defun jsonnet-ts-mode--expression-ending-with (token)
+  "Return the largest expression that ends with TOKEN.
+Only climb through nodes in `jsonnet-ts-mode--operand-types', so
+that the result is an operand and not, for example, a whole
+conditional or field."
+  (let ((node token) parent)
+    (while (and (setq parent (treesit-node-parent node))
+                (= (treesit-node-end parent) (treesit-node-end node))
+                (member (treesit-node-type parent)
+                        jsonnet-ts-mode--operand-types))
+      (setq node parent))
+    node))
+
+(defun jsonnet-ts-mode--matching-open (token)
+  "Return the position of the bracket that the closing TOKEN matches.
+Use the syntax table, which works even where the parse tree is
+broken.  Return nil if there is no match."
+  (ignore-errors (scan-lists (treesit-node-end token) -1 0)))
+
+(defun jsonnet-ts-mode--operand-start (token)
+  "Return the start of the operand that ends with TOKEN.
+For example, for the `)' of `a.b(1)' return the start of `a'.
+Where the parse tree is broken, the operand may be flat tokens in
+an ERROR node, so also step back over brackets and `.' by hand."
+  (let ((node (jsonnet-ts-mode--expression-ending-with token)))
+    (if (member (treesit-node-type node) '(")" "]"))
+        ;; The tree has no node for the call or index: step back over it.
+        (let ((open (jsonnet-ts-mode--matching-open node)))
+          (if-let* ((open)
+                    (callee (jsonnet-ts-mode--token-before open))
+                    ((not (string-match-p
+                           (rx bos (or "(" "[" "{" "," ":" ";" "=") eos)
+                           (treesit-node-text callee t))))
+                    ((not (member (treesit-node-type
+                                   (treesit-node-parent callee))
+                                  jsonnet-ts-mode--binary-operator-types))))
+              (jsonnet-ts-mode--operand-start callee)
+            open))
+      (let ((dot (jsonnet-ts-mode--token-before (treesit-node-start node))))
+        (if (and dot (equal (treesit-node-text dot t) ".")
+                 (jsonnet-ts-mode--token-before (treesit-node-start dot)))
+            (jsonnet-ts-mode--operand-start
+             (jsonnet-ts-mode--token-before (treesit-node-start dot)))
+          (treesit-node-start node))))))
+
+(defun jsonnet-ts-mode--line-indentation-pos (pos)
+  "Return the position of the first non-blank character on the line of POS."
+  (save-excursion
+    (goto-char pos)
+    (back-to-indentation)
+    (point)))
+
+(defun jsonnet-ts-mode--find-keyword-back (pos keywords counted)
+  "Return the start of the nearest keyword in KEYWORDS before POS.
+Step back token by token over balanced brackets.  Stop and return
+nil at an unmatched open bracket, or at `,' or `;' when KEYWORDS
+does not include it.  A token in COUNTED hides one later match,
+so that, for example, the `if' of an inner `if ... else' is
+skipped when looking for the `if' of an outer `else'."
+  (let ((depth 0) (result nil) (done nil) token)
+    (while (and (not done) (setq token (jsonnet-ts-mode--token-before pos)))
+      (let ((text (treesit-node-text token t)))
+        (cond
+         ((member text '(")" "]" "}"))
+          (setq pos (or (jsonnet-ts-mode--matching-open token)
+                        (progn (setq done t) pos))))
+         ((member text '("(" "[" "{" "," ";"))
+          (setq done t))
+         ((member text keywords)
+          (if (> depth 0)
+              (setq depth (1- depth) pos (treesit-node-start token))
+            (setq result (treesit-node-start token) done t)))
+         ((member text counted)
+          (setq depth (1+ depth) pos (treesit-node-start token)))
+         (t (setq pos (treesit-node-start token))))))
+    result))
+
+(defun jsonnet-ts-mode--then-else-position (bol)
+  "Return where a line at BOL that starts with `then' or `else' goes.
+jsonnetfmt puts `then' and `else' at the indentation of the line
+that holds the matching `if'."
+  (save-excursion
+    (goto-char bol)
+    (when-let* ((word (and (looking-at (rx (group (or "then" "else")) symbol-end))
+                           (match-string 1)))
+                (if-pos (jsonnet-ts-mode--find-keyword-back
+                         bol '("if") (list word))))
+      (jsonnet-ts-mode--line-indentation-pos if-pos))))
+
+(defun jsonnet-ts-mode--then-else-p (_node _parent bol &rest _)
+  "Return non-nil if the line at BOL starts with `then' or `else'."
+  (jsonnet-ts-mode--then-else-position bol))
+
+(defun jsonnet-ts-mode--then-else-anchor (_node _parent bol &rest _)
+  "Return the position that the `then' or `else' at BOL lines up with."
+  (jsonnet-ts-mode--then-else-position bol))
+
+(defun jsonnet-ts-mode--function-params-close-p (token)
+  "Return non-nil if TOKEN is the `)' after the parameters of `function'."
+  (and (equal (treesit-node-text token t) ")")
+       (when-let* ((open (jsonnet-ts-mode--matching-open token))
+                   (keyword (jsonnet-ts-mode--token-before open)))
+         (equal (treesit-node-text keyword t) "function"))))
+
+(defun jsonnet-ts-mode--token-indent (bol)
+  "Return (ANCHOR . OFFSET) for the line at BOL from the tokens before it.
+This is for lines where the parse tree has no useful node: an
+empty line, or a line in an ERROR node while the user types.  It
+places the line where jsonnetfmt would put the next item."
+  (let ((token (jsonnet-ts-mode--token-before bol)))
+    (cond
+     ((null token) (cons (point-min) 0))
+     ;; `f(1,', `local a = 1,', `a: 1 +', `assert c :'.
+     ((when-let* ((pos (jsonnet-ts-mode--typing-align-position bol)))
+        (cons pos 0)))
+     ;; `a:', `x =', `if c then', `function(x)', ...
+     ((or (and (string-match-p jsonnet-ts-mode--continuation-token-regexp
+                               (treesit-node-text token t))
+               (not (jsonnet-ts-mode--binary-operator-p token)))
+          (jsonnet-ts-mode--function-params-close-p token))
+      (cons (jsonnet-ts-mode--line-indentation-pos (treesit-node-start token))
+            jsonnet-ts-mode-indent-offset))
+     ;; `local x = 1;' or `assert c;': the body goes at the same level.
+     ((and (equal (treesit-node-text token t) ";")
+           (when-let* ((start (jsonnet-ts-mode--find-keyword-back
+                               (treesit-node-start token)
+                               '("local" "assert") nil)))
+             (cons (jsonnet-ts-mode--line-indentation-pos start) 0))))
+     ;; Inside a bracket.
+     ((when-let* ((open (save-excursion (nth 1 (syntax-ppss bol)))))
+        (save-excursion
+          (goto-char (1+ open))
+          (skip-chars-forward " \t")
+          (if (and (eq (char-after open) ?\() (not (eolp))
+                   (not (looking-at-p (rx (or "//" "#" "/*")))))
+              ;; jsonnetfmt lines up with the first item after `('.
+              (cons (point) 0)
+            (cons (jsonnet-ts-mode--line-indentation-pos open)
+                  jsonnet-ts-mode-indent-offset)))))
+     (t (cons (point-min) 0)))))
+
+(defun jsonnet-ts-mode--token-indent-p (node parent _bol &rest _)
+  "Return non-nil if the line should be indented from its tokens.
+That is when the line is empty (NODE is nil) or NODE sits in an
+ERROR node, so that PARENT says nothing useful."
+  (or (null node)
+      (equal (treesit-node-type node) "ERROR")
+      (equal (treesit-node-type parent) "ERROR")))
+
+(defun jsonnet-ts-mode--token-indent-anchor (_node _parent bol &rest _)
+  "Return the anchor for the line at BOL, see `jsonnet-ts-mode--token-indent'."
+  (car (jsonnet-ts-mode--token-indent bol)))
+
+(defun jsonnet-ts-mode--token-indent-offset (_node _parent bol &rest _)
+  "Return the offset for the line at BOL, see `jsonnet-ts-mode--token-indent'."
+  (cdr (jsonnet-ts-mode--token-indent bol)))
+
+(defun jsonnet-ts-mode--args-align-position (args)
+  "Return the start of the first item of ARGS if jsonnetfmt aligns to it.
+ARGS is an `args' or `params' node.  jsonnetfmt aligns when the
+first item is on the same line as the open parenthesis."
+  (let ((open (treesit-node-prev-sibling args)))
+    (and open (equal (treesit-node-type open) "(")
+         (jsonnet-ts-mode--same-line-p (treesit-node-start open)
+                                       (treesit-node-start args))
+         (treesit-node-start (treesit-node-child args 0 t)))))
+
+(defun jsonnet-ts-mode--typing-align-position (bol)
+  "Return the column position for a new line at BOL, or nil.
+Use it while the user types: it looks at the last token before
+BOL and finds what jsonnetfmt would line the new line up with."
+  (when-let* ((token (jsonnet-ts-mode--token-before bol)))
+    (let ((text (treesit-node-text token t))
+          (parent (treesit-node-parent token)))
+      (cond
+       ;; `f(1,' or `local a = 1,'.
+       ((equal text ",")
+        (pcase (treesit-node-type parent)
+          ((or "args" "params")
+           (jsonnet-ts-mode--args-align-position parent))
+          ((or "local_bind" "ERROR")
+           (let ((before (treesit-node-prev-sibling token)))
+             (when-let* (((equal (treesit-node-type before) "bind"))
+                         (first (jsonnet-ts-mode--first-named-child-after
+                                 parent "local")))
+               (treesit-node-start first))))))
+       ;; `a: 1 +': line up with the left operand.
+       ((jsonnet-ts-mode--binary-operator-p token)
+        (when-let* ((before (jsonnet-ts-mode--token-before
+                             (treesit-node-start
+                              (jsonnet-ts-mode--binary-operator-p token)))))
+          (jsonnet-ts-mode--operand-start before)))
+       ;; `x[0:': line up with the end of the first index.
+       ((jsonnet-ts-mode--slice-colon-position token))
+       ;; `assert c :': line up with the condition.
+       ((equal text ":")
+        (when-let* ((before (jsonnet-ts-mode--token-before
+                             (treesit-node-start token)))
+                    (condition (jsonnet-ts-mode--operand-start before))
+                    (keyword (jsonnet-ts-mode--token-before condition))
+                    ((equal (treesit-node-text keyword t) "assert")))
+          condition))))))
+
+(defun jsonnet-ts-mode--aligned-close-position (node)
+  "Return where a `)' NODE at the start of a line lines up, or nil.
+jsonnetfmt never leaves `)' at the start of a line after aligned
+arguments.  When the user types `f(1,' and RET and an electric
+pair puts `)' on the new line, the next argument goes before the
+`)', so line it up with the first argument."
+  (when (and node (equal (treesit-node-type node) ")"))
+    (let ((args (treesit-node-prev-sibling node t)))
+      (and args (member (treesit-node-type args) '("args" "params"))
+           (jsonnet-ts-mode--args-align-position args)))))
+
+(defun jsonnet-ts-mode--aligned-close-p (node &rest _)
+  "Return non-nil if the `)' NODE lines up with the first argument."
+  (jsonnet-ts-mode--aligned-close-position node))
+
+(defun jsonnet-ts-mode--aligned-close-anchor (node &rest _)
+  "Return the position that the `)' NODE lines up with."
+  (jsonnet-ts-mode--aligned-close-position node))
+
 (defun jsonnet-ts-mode--outermost-binary (node)
   "Return the outermost `binary' node of the chain that contains NODE.
 NODE must be a `binary' node."
@@ -407,9 +715,18 @@ operand, as in a: 1 +\n     2."
      ((parent-is ,(rx bos (or "string" "string_content") eos)) no-indent 0)
      ;; Keep the indentation inside /* ... */ comments.
      ((parent-is ,(rx bos "comment" eos)) no-indent 0)
+     ;; `f(1,\n)' while typing: line up with the first argument.
+     (jsonnet-ts-mode--aligned-close-p jsonnet-ts-mode--aligned-close-anchor 0)
      ;; Closing brackets line up with the line of the open bracket.
      (jsonnet-ts-mode--closing-bracket-p jsonnet-ts-mode--bracket-anchor 0)
-     ;; The line before is unfinished (`a:', `x =', `1 +', ...).
+     ;; `then' and `else' line up with the line of the matching `if'.
+     (jsonnet-ts-mode--then-else-p jsonnet-ts-mode--then-else-anchor 0)
+     ;; An empty line, or a line in broken code while the user types:
+     ;; use the tokens before the line.
+     (jsonnet-ts-mode--token-indent-p
+      jsonnet-ts-mode--token-indent-anchor
+      jsonnet-ts-mode--token-indent-offset)
+     ;; The line before is unfinished (`a:', `x =', ...).
      (jsonnet-ts-mode--incomplete-continuation-p
       jsonnet-ts-mode--incomplete-continuation-anchor
       jsonnet-ts-mode-indent-offset)
@@ -418,8 +735,6 @@ operand, as in a: 1 +\n     2."
      (jsonnet-ts-mode--aligned-p jsonnet-ts-mode--aligned-anchor 0)
      ;; `a +\nb': operands line up with the first operand.
      ((parent-is ,(rx bos "binary" eos)) jsonnet-ts-mode--binary-anchor 0)
-     ;; `then' and `else' line up with `if'.
-     ((node-is ,(rx bos (or "then" "else") eos)) standalone-parent 0)
      ;; The body after `local x = ...;' stays at the same level.
      ((parent-is ,(rx bos "local_bind" eos)) standalone-parent 0)
      ;; Continuation lines: `a:\n value', `x =\n value', ...

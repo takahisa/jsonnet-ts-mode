@@ -17,6 +17,7 @@
 
 (require 'ert)
 (require 'imenu)
+(require 'elec-pair)
 (require 'jsonnet-ts-mode)
 
 (defconst jsonnet-ts-mode-tests--dir
@@ -263,7 +264,64 @@ the fixtures, and maybe the indentation rules, need an update."
 (jsonnet-ts-mode-tests--deftest-newline field-colon "{\n  a:<point>\n}" 4)
 (jsonnet-ts-mode-tests--deftest-newline local-equal "local x =<point>" 2)
 (jsonnet-ts-mode-tests--deftest-newline local-function "local f(x) =<point>" 2)
-(jsonnet-ts-mode-tests--deftest-newline binary-operator "{\n  a: 1 +<point>\n}" 4)
+(jsonnet-ts-mode-tests--deftest-newline binary-operator "{\n  a: 1 +<point>\n}" 5)
+;; While typing, line up as jsonnetfmt does (see align.jsonnet).
+(jsonnet-ts-mode-tests--deftest-newline aligned-args-electric-pair "f(1,<point>)" 2)
+(jsonnet-ts-mode-tests--deftest-newline aligned-args-in-field "{\n  a: f(1,<point>),\n}" 7)
+(jsonnet-ts-mode-tests--deftest-newline aligned-args-unclosed "f(1,<point>" 2)
+(jsonnet-ts-mode-tests--deftest-newline aligned-params "local f(x,<point>) = x;\nf" 8)
+(jsonnet-ts-mode-tests--deftest-newline aligned-local-binds "local a = 1,<point>\na" 6)
+(jsonnet-ts-mode-tests--deftest-newline aligned-binary-second "{\n  a: 1 +\n     2 +<point>\n}" 5)
+(jsonnet-ts-mode-tests--deftest-newline aligned-binary-local "local x = 1 +<point>" 10)
+(jsonnet-ts-mode-tests--deftest-newline aligned-binary-unary "local b = !a &&<point>" 10)
+(jsonnet-ts-mode-tests--deftest-newline aligned-binary-call "{\n  a: o.f(1) +<point>\n}" 5)
+(jsonnet-ts-mode-tests--deftest-newline aligned-assert "{\n  assert true :<point>\n}" 9)
+(jsonnet-ts-mode-tests--deftest-newline aligned-slice "x[0:<point>" 3)
+(jsonnet-ts-mode-tests--deftest-newline function-body "{\n  f: function(x)<point>\n}" 4)
+
+(defun jsonnet-ts-mode-tests--type (text pair)
+  "Type TEXT into an empty `jsonnet-ts-mode' buffer as a user would.
+Type the text of each line without its indentation, one character
+at a time so that electric indentation runs, and RET between
+lines.  With PAIR, turn on `electric-pair-local-mode'.  Return the
+buffer text."
+  (with-temp-buffer
+    (let ((treesit-font-lock-level 4))
+      (jsonnet-ts-mode))
+    (electric-indent-local-mode 1)
+    (when pair (electric-pair-local-mode 1))
+    (let ((first t))
+      (dolist (line (split-string (string-trim-right text "\n") "\n"))
+        (unless first
+          (let ((last-command-event ?\n))
+            (call-interactively #'newline)))
+        (setq first nil)
+        (let ((chars (string-trim-left line)))
+          ;; With electric pairs, the closer that a line starts with can
+          ;; already wait after point, on the line below.  A user moves
+          ;; onto it; then typing the closer skips over it.
+          (when (and pair (> (length chars) 0)
+                     (memq (aref chars 0) '(?\) ?\] ?\}))
+                     (looking-at "[ \t\n]*\\([])}]\\)")
+                     (eq (char-after (match-beginning 1)) (aref chars 0)))
+            (delete-region (point) (match-beginning 1)))
+          (dolist (c (string-to-list chars))
+            (let ((last-command-event c))
+              (call-interactively #'self-insert-command))))))
+    ;; Closers that electric pairs inserted can be left over at the end.
+    (delete-region (point) (point-max))
+    (concat (buffer-string) "\n")))
+
+(ert-deftest jsonnet-ts-mode-test-typing-gives-jsonnetfmt-layout ()
+  "Typing a fixture line by line gives the jsonnetfmt layout.
+The code is unfinished while it is typed, so this checks the
+indentation of broken code, with and without electric pairs."
+  (skip-unless (treesit-ready-p 'jsonnet t))
+  (dolist (name jsonnet-ts-mode-tests--jsonnetfmt-fixtures)
+    (let ((expected (jsonnet-ts-mode-tests--resource-text name)))
+      (dolist (pair '(nil t))
+        (should (equal (list name pair (jsonnet-ts-mode-tests--type expected pair))
+                       (list name pair expected)))))))
 
 (ert-deftest jsonnet-ts-mode-test-indent-closing-bracket ()
   (jsonnet-ts-mode-tests--with-buffer "{\n  a: [\n    1,\n        ],\n}"
