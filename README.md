@@ -1,34 +1,32 @@
 # jsonnet-ts-mode
 
 A major mode for editing [Jsonnet](https://jsonnet.org/) in Emacs, powered by tree-sitter.
-
 It uses the [sourcegraph/tree-sitter-jsonnet](https://github.com/sourcegraph/tree-sitter-jsonnet) grammar.
 
 ## Features
 
-- Syntax highlighting (4 levels, see `treesit-font-lock-level`)
-- Indentation
-- Imenu for `local` bindings and object fields
-- Defun navigation (`C-M-a` / `C-M-e`) over bindings and fields
-- Comment commands for `//`, `#` and `/* */`
-- Formatting with `jsonnetfmt` (`C-c C-f`), with all `jsonnetfmt` options
+- Syntax highlighting in 4 levels
+- Indentation that follows the `jsonnetfmt` layout, also while you type unfinished code
+- Imenu and defun navigation for `local` bindings and object fields
+- Comment commands for `//`, `#` and `/* */` comments
+- Formatting with `jsonnetfmt`, with a variable for each of its options
 - Formatting on save
-- Check whether a buffer is formatted (`C-c C-t`)
+- Per-project settings in `.dir-locals.el`
 
 ## Requirements
 
 - Emacs 29.1 or later, built with tree-sitter support
-- A C compiler (to build the grammar)
-- `jsonnetfmt` (optional, for formatting)
+- A C compiler and Git, to build the grammar
+- `jsonnetfmt`, only for formatting. It comes with both the Go and the C++
+  versions of Jsonnet.
 
 ## Installation
 
-### Emacs 30 or later (`use-package` with `:vc`)
+### Emacs 30 or later
 
 ```elisp
 (use-package jsonnet-ts-mode
   :vc (:url "https://github.com/takahisa/jsonnet-ts-mode" :rev :newest)
-  :mode "\\.\\(?:jsonnet\\|libsonnet\\)\\'"
   :config
   (unless (treesit-language-available-p 'jsonnet)
     (jsonnet-ts-mode-install-grammar)))
@@ -41,46 +39,55 @@ It uses the [sourcegraph/tree-sitter-jsonnet](https://github.com/sourcegraph/tre
   (package-vc-install "https://github.com/takahisa/jsonnet-ts-mode"))
 
 (use-package jsonnet-ts-mode
-  :mode "\\.\\(?:jsonnet\\|libsonnet\\)\\'"
   :config
   (unless (treesit-language-available-p 'jsonnet)
     (jsonnet-ts-mode-install-grammar)))
 ```
 
-### Grammar
+### From a local copy
 
-The grammar is built automatically by the `:config` above.
-You can also build it by hand with:
+```elisp
+(add-to-list 'load-path "/path/to/jsonnet-ts-mode")
+(require 'jsonnet-ts-mode)
+```
+
+### The grammar
+
+The `:config` code above builds the grammar the first time the package loads.
+You can also build it yourself, once:
 
 ```
 M-x jsonnet-ts-mode-install-grammar
 ```
 
-## Customization
+Files that end in `.jsonnet` or `.libsonnet` open in `jsonnet-ts-mode`.
 
-| Variable | Default | Description |
+## Usage
+
+| Key | Command | Description |
 | --- | --- | --- |
-| `jsonnet-ts-mode-indent-offset` | `2` | Indentation width. Also passed to `jsonnetfmt` as `--indent` |
-| `jsonnet-ts-mode-grammar-url` | sourcegraph/tree-sitter-jsonnet | Grammar repository |
-| `jsonnet-ts-mode-jsonnetfmt-command` | `"jsonnetfmt"` | Formatter command |
-| `jsonnet-ts-mode-jsonnetfmt-args` | `()` | Extra formatter arguments. They come last, so they win |
-| `jsonnet-ts-mode-format-on-save` | `nil` | Format with `jsonnetfmt` before saving |
+| `C-c C-f` | `jsonnet-ts-mode-format-buffer` | Format the buffer with `jsonnetfmt` |
+| `C-c C-t` | `jsonnet-ts-mode-format-check` | Check whether the buffer is formatted (`jsonnetfmt --test`) |
+| `C-M-a` / `C-M-e` | `beginning-of-defun` / `end-of-defun` | Move to the start or end of a binding or field |
+| `M-;` | `comment-dwim` | Comment or uncomment code |
+| | `imenu` | Jump to a `local` binding or a field |
+
+To change how much is highlighted, set `treesit-font-lock-level`
+(1 is the least and 4 is the most; the Emacs default is 3).
 
 ## Formatting with jsonnetfmt
 
-`C-c C-f` (`jsonnet-ts-mode-format-buffer`) formats the whole buffer.
-If `jsonnetfmt` fails, for example because of a syntax error, the buffer is not changed.
-`C-c C-t` (`jsonnet-ts-mode-format-check`) tells you whether the buffer is already formatted
-(`jsonnetfmt --test`).
+`jsonnet-ts-mode-format-buffer` formats the whole buffer.
+If `jsonnetfmt` fails, for example because of a syntax error, the buffer does not change.
 
 ### Options
 
-Each `jsonnetfmt` option has a variable. `nil` means that the flag is not passed,
-so `jsonnetfmt` uses its own default.
+Each `jsonnetfmt` option has a variable. When the value is `nil`, the mode does not
+pass the option, so `jsonnetfmt` uses its own default.
 
 | Variable | Values | `jsonnetfmt` option |
 | --- | --- | --- |
-| `jsonnet-ts-mode-indent-offset` | number | `--indent` |
+| `jsonnet-ts-mode-indent-offset` | number (default `2`) | `--indent` |
 | `jsonnet-ts-mode-jsonnetfmt-string-style` | `nil`, `double`, `single`, `leave` | `--string-style` |
 | `jsonnet-ts-mode-jsonnetfmt-comment-style` | `nil`, `hash`, `slash`, `leave` | `--comment-style` |
 | `jsonnet-ts-mode-jsonnetfmt-max-blank-lines` | `nil`, number | `--max-blank-lines` |
@@ -90,17 +97,33 @@ so `jsonnetfmt` uses its own default.
 | `jsonnet-ts-mode-jsonnetfmt-use-implicit-plus` | `nil`, `t`, `off` | `--[no-]use-implicit-plus` |
 | `jsonnet-ts-mode-jsonnetfmt-pretty-field-names` | `nil`, `t`, `off` | `--[no-]pretty-field-names` |
 
-The mode follows two of these options while you edit:
+The mode also follows two of these options while you edit:
 
-- The indentation uses the same width as `jsonnetfmt`.
-- With `jsonnet-ts-mode-jsonnetfmt-comment-style` set to `hash`, comment commands
-  such as `M-;` insert `#`. Otherwise they insert `//`.
+- `jsonnet-ts-mode-indent-offset` sets the indentation width for both the mode and
+  `jsonnetfmt`, so the two always agree.
+- When `jsonnet-ts-mode-jsonnetfmt-comment-style` is `hash`, comment commands insert `#`.
+  Otherwise they insert `//`.
+
+Two more variables control how `jsonnetfmt` runs:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `jsonnet-ts-mode-jsonnetfmt-command` | `"jsonnetfmt"` | The program to run |
+| `jsonnet-ts-mode-jsonnetfmt-args` | `()` | Extra arguments. They come after all other options, so they win |
+
+### Formatting on save
+
+To format every Jsonnet buffer before it is saved, set `jsonnet-ts-mode-format-on-save`
+to `t`. To do it in one buffer only, turn on `jsonnet-ts-mode-format-on-save-mode`.
+
+If `jsonnetfmt` fails, Emacs still saves the buffer, without formatting, and shows the
+reason in the echo area.
 
 ### Per-project settings
 
-The variables in the table above and `jsonnet-ts-mode-format-on-save` are safe
-as directory variables. To match the options that your CI passes to
-`jsonnetfmt --test`, put them in `.dir-locals.el`:
+You can set all the variables in the options table, and `jsonnet-ts-mode-format-on-save`,
+in `.dir-locals.el`. Emacs does not ask before it uses them.
+This is useful when your CI runs `jsonnetfmt --test` with special options:
 
 ```elisp
 ((jsonnet-ts-mode . ((jsonnet-ts-mode-indent-offset . 4)
@@ -109,25 +132,24 @@ as directory variables. To match the options that your CI passes to
                      (jsonnet-ts-mode-format-on-save . t))))
 ```
 
-`jsonnet-ts-mode-jsonnetfmt-command` and `jsonnet-ts-mode-jsonnetfmt-args` are not
-safe as directory variables, because they decide which program runs and how.
+`jsonnet-ts-mode-jsonnetfmt-command` and `jsonnet-ts-mode-jsonnetfmt-args` are not safe
+in `.dir-locals.el`, because they decide which program runs and with which arguments.
+Emacs asks before it uses them.
 
-### Formatting on save
+## Other settings
 
-Set `jsonnet-ts-mode-format-on-save` to `t` to format every Jsonnet buffer before
-it is saved, or turn on `jsonnet-ts-mode-format-on-save-mode` in one buffer.
-If `jsonnetfmt` fails, the buffer is saved without formatting and the reason
-is shown in the echo area.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `jsonnet-ts-mode-grammar-url` | `https://github.com/sourcegraph/tree-sitter-jsonnet` | Git repository of the grammar |
 
 ## Limitations
 
-Inside `/* */` comments and `|||` text blocks, the current indentation is kept as it is.
-
-`jsonnetfmt` can only format a whole file, so there is no command to format a region.
+- Inside `/* */` comments and `|||` text blocks, the mode keeps the current indentation.
+- `jsonnetfmt` can only format a whole file, so you cannot format a region.
 
 ## Development
 
-Byte-compile and run the ERT tests with:
+To byte-compile the package and run the ERT tests:
 
 ```
 make compile
@@ -135,14 +157,14 @@ make test
 ```
 
 The tests need the Jsonnet grammar. If it is not in the default place,
-set `JSONNET_TS_GRAMMAR_DIR` to the directory that holds it:
+set `JSONNET_TS_GRAMMAR_DIR` to the directory that contains it:
 
 ```
 make test JSONNET_TS_GRAMMAR_DIR=/path/to/grammar/dir
 ```
 
 Without the grammar, the tests that need it are skipped.
-`jsonnetfmt` is needed only for the formatting tests.
+The formatting tests also need `jsonnetfmt`.
 
 ## License
 
